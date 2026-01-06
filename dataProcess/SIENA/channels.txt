@@ -1,0 +1,28 @@
+channels03=['EEG Fp1', 'EEG F3', 'EEG C3', 'EEG P3', 'EEG O1', 'EEG F7',
+'EEG T3', 'EEG T5', 'EEG Fc1', 'EEG Fc5', 'EEG Cp1', 'EEG Cp5', 'EEG F9',
+'EEG Fz', 'EEG Cz', 'EEG Pz', 'EEG F4', 'EEG C4', 'EEG P4', 'EEG O2',
+ 'EEG F8', 'EEG T4', 'EEG T6', 'EEG Fc2', 'EEG Fc6', 'EEG Cp2', 'EEG Cp6',
+ 'EEG F10', 'EKG EKG', 'SPO2', 'HR', '1', '2', 'EEG FP2', 'MK']
+
+
+    if target in ['PN03', 'PN05', 'PN06', 'PN07', 'PN09', 'PN12', 'PN13']:
+            chs = ['EEG Fp1', 'EEG F3', 'EEG C3', 'EEG P3', 'EEG 01', 'EEG F7', 'EEG T3', 'EEG T5', 'EEG Fc1',
+                   'EEG Fc5',
+                   'EEG Cp1', 'EEG Cp5', 'EEG F9', 'EEG Fz', 'EEG Cz', 'EEG Pz', 'EEG FP2', 'EEG F4', 'EEG C4',
+                   'EEG P4',
+                   'EEG O2', 'EEG F8', 'EEG T4', 'EEG T6', 'EEG Fc2', 'EEG Fc6', 'EEG Cp2', 'EEG Cp6', 'EEG F10']
+
+        elif target in ['PN16', 'PN17', 'PN14']:
+            chs = ['EEG Fp1', 'EEG F3', 'EEG C3', 'EEG P3', 'EEG O1', 'EEG F7', 'EEG T3', 'EEG T5', 'EEG Fc1',
+                   'EEG Fc5',
+                   'EEG Cp1', 'EEG Cp5', 'EEG F9', 'EEG Fz', 'EEG CZ', 'EEG Pz', 'EEG FP2', 'EEG F4', 'EEG C4',
+                   'EEG P4',
+                   'EEG O2', 'EEG F8', 'EEG T4', 'EEG T6', 'EEG Fc2', 'EEG Fc6', 'EEG Cp2', 'EEG Cp6', 'EEG F10']
+
+        else:
+            chs = ['EEG Fp1', 'EEG F3', 'EEG C3', 'EEG P3', 'EEG O1', 'EEG F7', 'EEG T3', 'EEG T5', 'EEG Fc1',
+                   'EEG Fc5',
+                   'EEG Cp1', 'EEG Cp5', 'EEG F9', 'EEG Fz', 'EEG Cz', 'EEG Pz', 'EEG Fp2', 'EEG F4', 'EEG C4',
+                   'EEG P4',
+                   'EEG O2', 'EEG F8', 'EEG T4', 'EEG T6', 'EEG Fc2', 'EEG Fc6', 'EEG Cp2', 'EEG Cp6', 'EEG F10']
+

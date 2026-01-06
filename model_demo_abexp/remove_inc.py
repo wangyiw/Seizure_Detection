@@ -1,0 +1,262 @@
+import os
+import sys
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import numpy as np
+from torchinfo import summary
+from torchstat import stat
+
+
+current_path = os.path.abspath(os.path.dirname(__file__))
+rootPath = os.path.split(current_path)[0]
+sys.path.append(current_path)
+sys.path.append(rootPath)
+sys.path.append(os.path.join(current_path, 'utils'))
+from utils.Attention.sk_attention1d import SKAttention1D
+from utils.TemInc_util import TemporalInception
+from utils.CNNMHAS_util import CNNAttention
+from utils.util import Conv2dWithConstraint, LinearWithConstraint
+from utils.TCN_util import TemporalConvNet
+
+
+# %%
+class DTnet_mtask(nn.Module):
+    def __init__(self, eeg_chans=22, samples=1024,
+                 kerSize=32, kerSize_Tem=4, F1=16, D=2, poolSize1=8, poolSize2=8,
+                 heads_num=8, head_dim=8, tcn_filters=32, tcn_kernelSize=4,
+                 dropout_dep=0.1, dropout_temp=0.3, dropout_atten=0.3, dropout_tcn=0.3,
+                 n_classes=4, device='cpu', depth=9, isProj=False):
+        super(DTnet_mtask, self).__init__()
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = device
+        self.F2 = F1 * D
+
+        # ============================= EEGINC model =============================
+        self.channel_weight = nn.Parameter(torch.randn(depth, 1, eeg_chans), requires_grad=True)
+        nn.init.xavier_uniform_(self.channel_weight.data)
+
+        self.temp_conv = Conv2dWithConstraint(  # Conv2dWithConstraint( # sincConv
+            in_channels=depth,
+            out_channels=F1,
+            kernel_size=(1, kerSize),
+            stride=1,
+            padding='same',
+            bias=False,
+            max_norm=.5
+        )
+        # 在时间维度上卷积提取特征（B,F1,C,T)
+        self.bn = nn.BatchNorm2d(num_features=F1)  # bn_sinc
+
+        self.conv_depth = Conv2dWithConstraint(
+            in_channels=F1,
+            out_channels=self.F2,
+            kernel_size=(eeg_chans, 1),
+            stride=1,
+            groups=F1,
+            padding='valid',
+            bias=False,
+            max_norm=.5
+        )
+        # 通过将groups=F1,使每个通道有独立的卷积核，卷积核大小为（channels,1)宽度覆盖了所有的 EEG 通道。每个卷积核会处理所有 EEG 通道的数据。
+        # 深度卷积 out:(batch_size, F1 * D, 1, samples),EEG通道特征独立整合，后续在时间维度处理特征，不需要关注EEG通道维度
+
+        self.bn_depth = nn.BatchNorm2d(num_features=self.F2)
+        self.act_depth = nn.ELU()  # inplace=True
+        self.avgpool_depth = nn.AvgPool2d(
+            kernel_size=(1, poolSize1),
+            stride=(1, poolSize1)
+        )
+        # 在这里的池化层就将采样率降低为32hz，通过（1，8）的卷积核，步长为（1，8）
+        # 在时间维度上使用poolsize1与步长poolsize1 进行池化，空间维度不变，后面的池化层同理，两次降采样保留重要的时间特征
+        self.drop_depth = nn.Dropout(p=dropout_dep)
+
+        self.pointConv = Conv2dWithConstraint(
+            in_channels=self.F2,
+            out_channels=self.F2,
+            kernel_size=1,
+            stride=1,
+            padding='same',
+            bias=False,
+            max_norm=.5
+        )
+        self.bn_temp = nn.BatchNorm2d(num_features=self.F2)
+        self.act_temp = nn.ELU()
+        self.avgpool_temp = nn.AvgPool2d(
+            kernel_size=(1, poolSize2),
+            # 在时间维度上使用8个时间步长进行池化
+            stride=(1, poolSize2)
+            # 每次移动8个时间步长，时间步减少为原来的1/8，采样率降低为4hz
+        )
+        self.drop_temp = nn.Dropout(p=dropout_temp)
+
+        # ============================= Decision Fusion model =============================
+        self.flatten_eeg = nn.Flatten()
+        self.liner_eeg = LinearWithConstraint(
+            in_features=self.F2 * (samples // poolSize1 // poolSize2),
+            out_features=n_classes,
+            max_norm=.5,
+            bias=True
+        )
+
+        # ============================= MSA model =============================
+        # self.layerNorm = nn.LayerNorm(
+        #     normalized_shape=(samples // poolSize1 // poolSize2),
+        #     eps=1e-6
+        # )
+        # self.cnnMSA = CNNAttention(
+        #     dim=self.F2,
+        #     heads=heads_num,
+        #     dim_head=head_dim,
+        #     keral_size=3,
+        #     patch_height=1,
+        #     patch_width=(samples // poolSize1 // poolSize2),
+        #     dropout=dropout_atten,
+        #     max_norm1=.5,
+        #     max_norm2=.5,
+        #     device=device,
+        #     groups=True
+        # )
+
+        # ============================= SK spatial Attention =============================
+        self.sk_attention = SKAttention1D(
+            channel=self.F2,
+            kernels=[1, 3, 5, 7],
+            reduction=8,
+            group=self.F2,
+            L=self.F2
+        )
+
+        # # ============================= EEGdepthAttention =============================
+        # self.depthAttention = EEGDepthAttention(
+        #     C=self.F2,
+        #     W=(samples // poolSize1 // poolSize2),
+        #     k=7
+        # )
+
+        # ============================= TCN model =============================
+        self.tcn_block = TemporalConvNet(
+            num_inputs=self.F2 * 2,
+            num_channels=[tcn_filters * 2, tcn_filters * 2],
+            kernel_size=tcn_kernelSize,
+            dropout=dropout_tcn,
+            bias=False,
+            WeightNorm=True,
+            group=True,
+            max_norm=.5
+        )
+
+        # ============================= Decision Fusion model =============================
+        self.flatten_tcn = nn.Flatten()
+        self.liner_tcn = LinearWithConstraint(
+            in_features=tcn_filters * 2,
+            out_features=n_classes,
+            max_norm=.5,
+            bias=True
+        )
+
+        # ============================= Faeture Fusion model EEG TCN =============================
+        # self.flatten_fusion = nn.Flatten()
+        # self.liner_fusion = LinearWithConstraint(
+        #     in_features  = self.F2*((samples//poolSize1//poolSize2)*1+1),
+        #     out_features = n_classes,
+        #     max_norm     = .5,
+        #     bias         = True
+        # )
+
+        # ============================= Decision Fusion model =============================
+        self.beta = nn.Parameter(torch.randn(1, requires_grad=True))
+        # beta 是一个可学习的参数，训练自动调整，优化最佳融合比例
+        self.beta_sigmoid = nn.Sigmoid()
+        self.softmax = nn.Softmax(dim=-1)
+        if isProj:
+            self.projection = nn.Sequential(
+                nn.Linear(in_features=tcn_filters * 2, out_features=32),
+                nn.BatchNorm1d(32),
+                nn.ReLU(inplace=True)
+            )
+        else:
+            self.projection = nn.Identity()
+
+    def forward(self, x):
+        if len(x.shape) != 4:
+            x = torch.unsqueeze(x, 1)
+        x = x.to(self.device)
+        # ============================= EEGINC model =============================
+        x = torch.einsum('bdcw, hdc->bhcw', x, self.channel_weight)  # 通道加权
+        # print(x.shape)
+        x = self.temp_conv(x)
+        x = self.bn(x)
+        x = self.conv_depth(x)
+        x = self.drop_depth(self.avgpool_depth(self.act_depth(self.bn_depth(x))))
+        x = self.pointConv(x)
+        x = self.drop_temp(self.avgpool_temp(self.act_temp(self.bn_temp(x))))  # (batch, F1*D, 1, 15)
+
+        eegFeatures = x
+
+        # ============================= Decision Fusion model =============================
+        eeg_out = self.liner_eeg(self.flatten_eeg(x))
+
+        # ============================= MSA model =============================
+
+        # x = self.layerNorm(x)
+        # x = self.cnnMSA(x)
+        # msaFatures = x
+        # x = self.depthAttention(x)
+
+        x = self.sk_attention(torch.squeeze(x, dim=2))
+        x = torch.unsqueeze(x, dim=2)
+        attFeature = x
+        # ============================= Feature Fusion model =============================
+        fusionFeature = torch.cat((eegFeatures, attFeature), dim=1)
+        # 特征融合，eeg inception和cosCNNMSA的输出拼接，两个（B,32，1，T)拼接
+
+        # ============================= TCN model =============================
+        x = torch.squeeze(fusionFeature, dim=2)  # (batch, F1*D, 15)
+        x = self.tcn_block(x)
+        x = x[:, :, -1]  # 提取最后一个时间步的所有通道特征
+        tcnFeature = x  # (batch, F1*D)
+        # 考虑在tcn输出后添加BN归一化，减轻过拟合
+        # tcnFeature = self.bn_tcn(tcnFeature)  # Apply BN, shape: (B, 64)
+
+        # ============================= Decision Fusion model =============================
+        tcn_out = self.liner_tcn(self.flatten_tcn(tcnFeature))
+
+        # ============================= Decision Fusion model =============================
+        fusionDecision = self.beta_sigmoid(self.beta) * eeg_out + (1 - self.beta_sigmoid(self.beta)) * tcn_out
+        # 通过权重beta_sigmoid 控制两个输出的贡献比例，softmax计算最终输出，sigmoid函数的映射[0,1]避免之间加和的数据不稳定性，更平滑
+        # 　决策融合：结合不同来源的信息，避免某些信息的丢失
+        proj = self.projection(tcnFeature) # 对比学习样本对构造
+
+        # out = self.softmax(fusionDecision)
+        return fusionDecision, tcnFeature, F.normalize(proj, dim=1)
+
+
+
+# %%
+# ###============================ Initialization parameters ============================###
+# channels = 18
+# samples = 1024
+# batch_size = 32
+#
+
+###============================ main function ============================###
+# def main():
+#     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+#     input = torch.randn(batch_size, channels, samples).to(device)
+#     model = DTNet_bandConv(eeg_chans=18, n_classes=2).to(device)
+#     out = model(input)
+#     print('===============================================================')
+#     print('out', out.shape)
+#     # print('attention_scores', attention_scores.shape)
+#     print('model', model)
+#     # summary(model=model, input_size=(1,1,channels,samples), device="cpu")
+#     # stat(model, (1, channels, samples))
+#
+#
+# if __name__ == "__main__":
+#     main()
+if __name__ == "__main__":
+    batch_size = 64
+    net = DTnet_mtask(eeg_chans=6, n_classes=2,isProj=True).cuda()
+    summary(net, (batch_size, 6, 1024))

@@ -1,0 +1,48 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyd
+*.pyo
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDE / editor
+.idea/
+.vscode/
+
+# Logs / temp
+*.log
+*.tmp
+*.swp
+
+# Build / dist
+build/
+dist/
+*.egg-info/
+
+# Project data & generated assets
+data/
+AAA_plots_dlw/images/
+file_process.ipynb
+
+# OS / misc
+.DS_Store
+Thumbs.db
+
+# 
+pictures_plots
+plots
+modelStat_siena
+modelStat_new_single
+modelStat_new_oritsne
+modelStat_domain32
+modelStat
+modelStat_new_birmsoftmax
+modelStat_new_birmfocal
